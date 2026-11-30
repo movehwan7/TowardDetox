@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="ko" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>TOWARD · 디톡스 근황창</title>
+
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Pretendard & Inter Fonts for crisp Korean/English typography -->
+  <link rel="stylesheet" as="style" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable.min.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap" rel="stylesheet" />
+
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['"Pretendard Variable"', 'Pretendard', 'Inter', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
+          },
+          colors: {
+            bgBase: '#0A0D12',
+            bgCard: '#141923',
+            bgCardHover: '#19202D',
+            accentBlue: '#58A6FF',
+          },
+          animation: {
+            'shake': 'shake 0.4s cubic-bezier(.36,.07,.19,.97) both',
+            'pop': 'pop 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards',
+            'float-up': 'floatUp 0.8s ease-out forwards',
+          },
+          keyframes: {
+            shake: {
+              '10%, 90%': { transform: 'translate3d(-2px, 0, 0)' },
+              '20%, 80%': { transform: 'translate3d(4px, 0, 0)' },
+              '30%, 50%, 70%': { transform: 'translate3d(-6px, 0, 0)' },
+              '40%, 60%': { transform: 'translate3d(6px, 0, 0)' },
+            },
+            pop: {
+              '0%': { opacity: '0', transform: 'scale(0.95) translateY(8px)' },
+              '100%': { opacity: '1', transform: 'scale(1) translateY(0)' },
+            },
+            floatUp: {
+              '0%': { opacity: '1', transform: 'translateY(0) scale(1)' },
+              '100%': { opacity: '0', transform: 'translateY(-28px) scale(1.25)' },
+            }
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    /* Minimal helper styles for smooth dark scrollbars and date inputs */
+    body {
+      background-color: #0A0D12;
+      color: #F3F6FA;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    input[type="date"]::-webkit-calendar-picker-indicator {
+      filter: invert(0.8);
+      cursor: pointer;
+    }
+
+    /* Hide scrollbar for horizontal filter strip */
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+  </style>
+</head>
+<body class="min-h-screen bg-[#0A0D12] text-[#F3F6FA] font-sans selection:bg-[#58A6FF]/30 selection:text-white overflow-x-hidden">
+
+  <!-- ==================== 1. MAIN APP SHELL ==================== -->
+  <div id="mainApp" class="min-h-screen flex flex-col">
+
+    <!-- Top Navigation Bar -->
+    <header class="sticky top-0 z-30 bg-[#0A0D12]/85 backdrop-blur-lg border-b border-white/5">
+      <div class="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-[#58A6FF] to-[#B08DFF] flex items-center justify-center font-black text-[#0A0D12] text-sm shrink-0 shadow-md shadow-[#58A6FF]/20">
+            TW
+          </div>
+          <div class="truncate">
+            <div class="flex items-center gap-2">
+              <span class="font-extrabold text-base sm:text-lg tracking-tight text-white">TOWARD</span>
+              <span class="hidden sm:inline-block text-xs font-semibold text-[#58A6FF] bg-[#58A6FF]/10 px-2 py-0.5 rounded-full">디톡스 근황창</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2 sm:gap-3 shrink-0">
+          <!-- Sync Status Pill -->
+          <div id="syncBadge" class="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#141923] border border-white/10 text-xs font-medium text-[#8B949E]">
+            <span id="syncDot" class="w-2 h-2 rounded-full bg-[#34E5B8] animate-pulse"></span>
+            <span id="syncText">동기화 중</span>
+          </div>
+
+          <!-- Add Participant Button -->
+          <button
+            id="openCreateModalBtn"
+            class="flex items-center gap-1.5 px-3.5 sm:px-4 py-2.5 rounded-2xl bg-[#58A6FF] hover:bg-[#4796F0] active:scale-95 text-[#0A0D12] font-extrabold text-xs sm:text-sm shadow-lg shadow-[#58A6FF]/20 transition-all cursor-pointer"
+          >
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+              <line x1="12" y1="5" x2="12" y2="19"></line>
+              <line x1="5" y1="12" x2="19" y2="12"></line>
+            </svg>
+            <span>참여 등록</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Content Container -->
+    <main class="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+
+      <!-- Summary Hero Bar -->
+      <section class="bg-[#141923] border border-white/5 rounded-3xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <div class="flex items-center gap-2 text-xs font-bold text-[#58A6FF] tracking-wider uppercase mb-1">
+            <span>DOPAMINE DETOX STATUS</span>
+            <span>·</span>
+            <span id="todayHeaderDate">26.11.29 기준</span>
+          </div>
+          <h2 class="text-xl sm:text-2xl font-extrabold text-white tracking-tight">함께하는 디톡스 챌린지</h2>
+          <p class="text-xs sm:text-sm text-[#8B949E] mt-1">원하는 항목만 골라 시작하고, 365일 목표를 향해 매일 조금씩 채워 보세요.</p>
+        </div>
+
+        <div class="flex items-center gap-3 sm:gap-4 shrink-0">
+          <div class="flex-1 sm:flex-initial bg-[#0A0D12] border border-white/5 rounded-2xl px-4 py-3 text-center min-w-[92px]">
+            <div class="text-[11px] font-semibold text-[#8B949E]">참여 멤버</div>
+            <div id="statMemberCount" class="text-xl font-extrabold text-white mt-0.5">0명</div>
+          </div>
+          <div class="flex-1 sm:flex-initial bg-[#0A0D12] border border-white/5 rounded-2xl px-4 py-3 text-center min-w-[92px]">
+            <div class="text-[11px] font-semibold text-[#8B949E]">최장 기록</div>
+            <div id="statMaxStreak" class="text-xl font-extrabold text-[#34E5B8] mt-0.5">0일</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Filter Bar by 7 Detox Categories + Sort -->
+      <section class="flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div id="categoryFilterBar" class="flex items-center gap-2 overflow-x-auto no-scrollbar py-1">
+          <!-- Filter pills injected via JS -->
+        </div>
+
+        <div class="flex items-center justify-end gap-2 shrink-0">
+          <label for="sortSelect" class="text-xs text-[#8B949E] font-medium">정렬</label>
+          <select
+            id="sortSelect"
+            class="bg-[#141923] border border-white/10 text-xs font-semibold text-white rounded-xl px-3 py-2 focus:outline-none focus:border-[#58A6FF] cursor-pointer"
+          >
+            <option value="streak">최장 기록순</option>
+            <option value="recent">최근 등록순</option>
+            <option value="cheers">응원 많은순</option>
+          </select>
+        </div>
+      </section>
+
+      <!-- Participant Status Cards Grid -->
+      <section id="cardsGrid" class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <!-- Cards rendered dynamically -->
+      </section>
+
+      <!-- Empty State (shown if filter yields 0 results) -->
+      <div id="emptyState" class="hidden bg-[#141923] border border-dashed border-white/10 rounded-3xl p-10 text-center">
+        <div class="text-4xl mb-3">🌱</div>
+        <h3 class="text-lg font-bold text-white mb-1">아직 등록된 근황이 없어요</h3>
+        <p class="text-sm text-[#8B949E] mb-5">첫 번째로 프로필을 만들고 도전할 항목을 선택해 보세요!</p>
+        <button
+          id="emptyCreateBtn"
+          class="px-5 py-3 rounded-2xl bg-[#58A6FF] hover:bg-[#4796F0] text-[#0A0D12] font-extrabold text-sm transition-all cursor-pointer"
+        >
+          + 내 근황 만들기
+        </button>
+      </div>
+    </main>
+
+    <!-- Footer -->
+    <footer class="max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 text-center text-xs text-[#6B7280] border-t border-white/5 mt-8">
+      TOWARD Private Detox Club · 각자의 속도로 꾸준히 나아가는 중
+    </footer>
+  </div>
+
+  <!-- ==================== 3. CREATE / EDIT PARTICIPANT MODAL ==================== -->
+  <div id="editorModal" class="hidden fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4">
+    <div class="w-full max-w-xl max-h-[92vh] bg-[#141923] border border-white/10 rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden animate-pop">
+      <!-- Modal Header -->
+      <div class="px-6 py-4 border-b border-white/10 flex items-center justify-between shrink-0">
+        <h3 id="modalTitle" class="text-lg font-extrabold text-white">내 근황 등록하기</h3>
+        <button id="closeEditorModalBtn" class="p-2 rounded-xl text-[#8B949E] hover:text-white hover:bg-white/5 transition-colors cursor-pointer">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <!-- Modal Scrollable Form Body -->
+      <form id="participantForm" class="flex-1 overflow-y-auto px-6 py-5 space-y-6">
+        <input type="hidden" id="editParticipantId" value="" />
+
+        <!-- Profile Section -->
+        <div class="space-y-4">
+          <div class="text-xs font-bold uppercase tracking-wider text-[#58A6FF]">1. 프로필 설정</div>
+
+          <div class="flex flex-col sm:flex-row items-center gap-5 bg-[#0A0D12] p-4 rounded-2xl border border-white/5">
+            <!-- Avatar Preview -->
+            <div class="relative shrink-0">
+              <div id="previewAvatarRing" class="w-24 h-24 rounded-full p-[3px] bg-[#58A6FF] shadow-lg">
+                <div id="previewAvatarInner" class="w-full h-full rounded-full bg-[#1C2331] overflow-hidden flex items-center justify-center text-3xl">
+                  🐱
+                </div>
+              </div>
+              <label for="avatarFileInput" class="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-[#58A6FF] hover:bg-[#4796F0] text-[#0A0D12] flex items-center justify-center shadow-md cursor-pointer transition-transform active:scale-90" title="사진 업로드">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                  <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
+                  <circle cx="12" cy="13" r="4"></circle>
+                </svg>
+              </label>
+              <input id="avatarFileInput" type="file" accept="image/*" class="hidden" />
+            </div>
+
+            <!-- Avatar Options -->
+            <div class="flex-1 w-full space-y-3">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-xs text-[#8B949E] font-medium mr-1">테두리:</span>
+                <div id="ringColorPicker" class="flex items-center gap-2">
+                  <!-- Ring swatches injected via JS -->
+                </div>
+              </div>
+
+              <div class="space-y-1.5">
+                <div class="text-xs text-[#8B949E] font-medium">기본 캐릭터 선택 또는 위 카메라 버튼으로 사진 업로드</div>
+                <div id="emojiAvatarPicker" class="flex flex-wrap gap-1.5">
+                  <!-- Emoji presets injected via JS -->
+                </div>
+              </div>
+
+              <div class="flex items-center gap-2">
+                <input
+                  id="avatarUrlInput"
+                  type="url"
+                  placeholder="또는 프로필 이미지 URL 붙여넣기"
+                  class="flex-1 px-3 py-2 rounded-xl bg-[#141923] border border-white/10 text-xs text-white placeholder-[#6B7280] focus:outline-none focus:border-[#58A6FF]"
+                />
+                <button
+                  type="button"
+                  id="clearAvatarBtn"
+                  class="px-2.5 py-2 rounded-xl bg-[#141923] hover:bg-white/10 border border-white/10 text-xs text-[#8B949E] hover:text-white transition-colors cursor-pointer"
+                >
+                  초기화
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Name & Status -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label for="nameInput" class="block text-xs font-semibold text-[#C9D1D9] mb-1.5">이름 (닉네임) *</label>
+              <input
+                id="nameInput"
+                type="text"
+                maxlength="20"
+                required
+                placeholder="예: 도헌냥이"
+                class="w-full px-4 py-3 rounded-2xl bg-[#0A0D12] border border-white/10 text-sm font-bold text-white placeholder-[#4B5563] focus:outline-none focus:border-[#58A6FF]"
+              />
+            </div>
+            <div>
+              <label for="subtitleInput" class="block text-xs font-semibold text-[#C9D1D9] mb-1.5">한 줄 소개 / 근황</label>
+              <input
+                id="subtitleInput"
+                type="text"
+                maxlength="36"
+                placeholder="예: 로맨스 악셀 · 집필 중"
+                class="w-full px-4 py-3 rounded-2xl bg-[#0A0D12] border border-white/10 text-sm text-white placeholder-[#4B5563] focus:outline-none focus:border-[#58A6FF]"
+              />
+            </div>
+          </div>
+        </div>
+
+        <!-- 7 Selectable Detox Items -->
+        <div class="space-y-3">
+          <div class="flex items-center justify-between">
+            <div class="text-xs font-bold uppercase tracking-wider text-[#58A6FF]">2. 참가 항목 선택 (복수 선택 가능)</div>
+            <span id="selectedCountBadge" class="text-xs font-bold text-[#34E5B8]">0개 선택됨</span>
+          </div>
+          <p class="text-xs text-[#8B949E]">하고 싶은 항목만 체크하고 시작 날짜를 설정하세요. 민감한 항목은 '비공개 표기'를 켤 수 있어요.</p>
+
+          <div id="itemsChecklist" class="space-y-2.5">
+            <!-- 7 items checklist generated via JS -->
+          </div>
+        </div>
+
+        <!-- Exceptions / Memo -->
+        <div class="space-y-2">
+          <div class="text-xs font-bold uppercase tracking-wider text-[#58A6FF]">3. 예외 규칙 / 다짐 메모 (선택)</div>
+          <input
+            id="memoInput"
+            type="text"
+            maxlength="80"
+            placeholder="예: 예외 · 필요한 영상 · 같이 하는 게임"
+            class="w-full px-4 py-3 rounded-2xl bg-[#0A0D12] border border-white/10 text-sm text-white placeholder-[#4B5563] focus:outline-none focus:border-[#58A6FF]"
+          />
+        </div>
+
+        <!-- Error Message Box inside Modal -->
+        <div id="formErrorBox" class="hidden px-4 py-3 rounded-2xl bg-[#FF6B81]/15 border border-[#FF6B81]/30 text-xs font-semibold text-[#FF6B81]"></div>
+      </form>
+
+      <!-- Modal Footer Buttons -->
+      <div class="px-6 py-4 border-t border-white/10 bg-[#10151E] flex items-center justify-end gap-2.5 shrink-0">
+        <button
+          type="button"
+          id="cancelEditorBtn"
+          class="px-5 py-3 rounded-2xl bg-white/5 hover:bg-white/10 text-sm font-bold text-[#C9D1D9] transition-colors cursor-pointer"
+        >
+          취소
+        </button>
+        <button
+          type="submit"
+          form="participantForm"
+          id="saveParticipantBtn"
+          class="px-6 py-3 rounded-2xl bg-[#58A6FF] hover:bg-[#4796F0] active:scale-95 text-sm font-extrabold text-[#0A0D12] shadow-lg shadow-[#58A6FF]/20 transition-all cursor-pointer"
+        >
+          저장하기
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 4. CUSTOM CONFIRM MODAL (NO alert/confirm) ==================== -->
+  <div id="confirmModal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+    <div class="w-full max-w-sm bg-[#141923] border border-white/10 rounded-3xl p-6 shadow-2xl animate-pop">
+      <h4 id="confirmTitle" class="text-lg font-extrabold text-white mb-2">확인</h4>
+      <p id="confirmMessage" class="text-sm text-[#8B949E] leading-relaxed mb-6"></p>
+      <div class="flex items-center justify-end gap-2.5">
+        <button id="confirmCancelBtn" class="px-4 py-2.5 rounded-2xl bg-white/5 hover:bg-white/10 text-sm font-bold text-[#C9D1D9] cursor-pointer">
+          취소
+        </button>
+        <button id="confirmOkBtn" class="px-5 py-2.5 rounded-2xl bg-[#FF6B81] hover:bg-[#F4556C] text-sm font-extrabold text-[#0A0D12] cursor-pointer">
+          확인
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 5. TOAST NOTIFICATION ==================== -->
+  <div id="toastContainer" class="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2 pointer-events-none px-4 w-full max-w-sm"></div>
+
+  <!-- ==================== 6. APPLICATION LOGIC & FIREBASE SYNC ==================== -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import {
+      getFirestore,
+      collection,
+      doc,
+      setDoc,
+      updateDoc,
+      deleteDoc,
+      onSnapshot
+    } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    // =========================================================================
+    // CONSTANTS & CONFIGURATION
+    // =========================================================================
+    const GOAL_DAYS = 365;
+    const LOCAL_STORAGE_KEY = "toward_detox_participants_v2";
+
+    // 7 Detox / Challenge Categories requested by user
+    const DETOX_CATEGORIES = [
+      { id: "third_leg", label: "세 번째 다리", emoji: "🔥", color: "#B08DFF", defaultPrivateOption: true },
+      { id: "youtube",   label: "유튜브",       emoji: "▶️", color: "#FF6B81", defaultPrivateOption: false },
+      { id: "sns",       label: "SNS",          emoji: "📱", color: "#F472B6", defaultPrivateOption: false },
+      { id: "game",      label: "게임",         emoji: "🎮", color: "#34E5B8", defaultPrivateOption: false },
+      { id: "diet",      label: "다이어트",     emoji: "🥗", color: "#FBBF24", defaultPrivateOption: false },
+      { id: "gym",       label: "헬스",         emoji: "🏋️", color: "#58A6FF", defaultPrivateOption: false },
+      { id: "running",   label: "러닝",         emoji: "🏃", color: "#A3E635", defaultPrivateOption: false },
+    ];
+
+    const RING_COLORS = [
+      "#58A6FF", // Sky Blue
+      "#34E5B8", // Mint
+      "#B08DFF", // Lavender
+      "#FF6B81", // Coral
+      "#FBBF24", // Amber
+      "#A3E635", // Lime
+    ];
+
+    const EMOJI_PRESETS = ["🐱", "🐶", "🦊", "🐻", "🐰", "🦁", "🐼", "🐸", "👾", "🚀", "⚡", "🌙"];
+
+    // =========================================================================
+    // GLOBAL EVENT BINDINGS & APP BOOT
+    // =========================================================================
+    function bindGlobalEvents() {
+      // Header Buttons
+      document.getElementById("openCreateModalBtn").addEventListener("click", () => openEditorModal(null));
+      document.getElementById("emptyCreateBtn").addEventListener("click", () => openEditorModal(null));
+
+      // Filter & Sort Controls
+      document.getElementById("categoryFilterBar").addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-filter]");
+        if (!btn) return;
+        activeFilter = btn.getAttribute("data-filter");
+        renderAll();
+      });
+
+      document.getElementById("sortSelect").addEventListener("change", (e) => {
+        sortMode = e.target.value;
+        renderCards();
+      });
+
+      // Cards Grid Event Delegation
+      document.getElementById("cardsGrid").addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-action]");
+        if (!btn) return;
+        const action = btn.getAttribute("data-action");
+        const id = btn.getAttribute("data-id");
+
+        if (action === "cheer") {
+          handleCheer(id, btn);
+        } else if (action === "edit") {
+          openEditorModal(id);
+        } else if (action === "delete") {
+          handleDeleteParticipant(id, btn.getAttribute("data-name") || "참여자");
+        } else if (action === "reset-item") {
+          handleFailResetItem(id, btn.getAttribute("data-cat"), btn.getAttribute("data-label") || "항목");
+        } else if (action === "export-png") {
+          exportCardAsPng(id);
+        }
+      });
+
+      // Editor Modal Close & Submit
+      document.getElementById("closeEditorModalBtn").addEventListener("click", closeEditorModal);
+      document.getElementById("cancelEditorBtn").addEventListener("click", closeEditorModal);
+      document.getElementById("participantForm").addEventListener("submit", handleFormSubmit);
+
+      // Ring Color Selection
+      document.getElementById("ringColorPicker").addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-ring-color]");
+        if (!btn) return;
+        draftRingColor = btn.getAttribute("data-ring-color");
+        updateAvatarPreview();
+      });
+
+      // Emoji Selection
+      document.getElementById("emojiAvatarPicker").addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-emoji]");
+        if (!btn) return;
+        draftAvatarType = "emoji";
+        draftAvatarEmoji = btn.getAttribute("data-emoji");
+        draftAvatarImage = "";
+        document.getElementById("avatarUrlInput").value = "";
+        updateAvatarPreview();
+      });
+
+      // File Upload for Avatar
+      document.getElementById("avatarFileInput").addEventListener("change", async (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        try {
+          const compressed = await compressUploadedImage(file);
+          draftAvatarType = "image";
+          draftAvatarImage = compressed;
+          document.getElementById("avatarUrlInput").value = "";
+          updateAvatarPreview();
+          showToast("프로필 사진이 적용되었습니다.", "success");
+        } catch (err) {
+          console.error("Image upload error:", err);
+          showToast("이미지를 불러올 수 없습니다.", "error");
+        } finally {
+          e.target.value = "";
+        }
+      });
+
+      // Avatar URL Input
+      document.getElementById("avatarUrlInput").addEventListener("input", (e) => {
+        const url = e.target.value.trim();
+        if (url) {
+          draftAvatarType = "image";
+          draftAvatarImage = url;
+        } else {
+          draftAvatarType = "emoji";
+          draftAvatarImage = "";
+        }
+        updateAvatarPreview();
+      });
+
+      // Clear Avatar Button
+      document.getElementById("clearAvatarBtn").addEventListener("click", () => {
+        draftAvatarType = "emoji";
+        draftAvatarImage = "";
+        document.getElementById("avatarUrlInput").value = "";
+        updateAvatarPreview();
+      });
+
+      // Checklist Toggle & Date Change Listeners
+      document.getElementById("itemsChecklist").addEventListener("change", (e) => {
+        const catCheck = e.target.getAttribute("data-cat-check");
+        if (catCheck) {
+          syncItemRowVisibility(catCheck);
+          updateSelectedCountBadge();
+          return;
+        }
+        if (e.target.id && e.target.id.startsWith("date_")) {
+          const catId = e.target.id.replace("date_", "");
+          syncItemRowVisibility(catId);
+        }
+      });
+
+      // Confirm Modal Buttons
+      document.getElementById("confirmCancelBtn").addEventListener("click", closeConfirmModal);
+      document.getElementById("confirmOkBtn").addEventListener("click", () => {
+        const action = pendingConfirmAction;
+        closeConfirmModal();
+        if (typeof action === "function") action();
+      });
+    }
+
+    // Boot Application
+    window.addEventListener("DOMContentLoaded", () => {
+      buildEditorStaticControls();
+      bindGlobalEvents();
+      initCloudAndSync();
+    });
+  </script>
+</body>
+</html>
