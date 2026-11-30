@@ -400,6 +400,1293 @@
     const EMOJI_PRESETS = ["🐱", "🐶", "🦊", "🐻", "🐰", "🦁", "🐼", "🐸", "👾", "🚀", "⚡", "🌙"];
 
     // =========================================================================
+    // APPLICATION STATE
+    // =========================================================================
+    let db = null;
+    let auth = null;
+    let currentUser = null;
+    let appId = "default-app-id";
+    let useCloud = false;
+
+    let participants = [];
+    let activeFilter = "all";
+    let sortMode = "streak";
+
+    // Draft state for editor modal avatar preview
+    let draftRingColor = RING_COLORS[0];
+    let draftAvatarType = "emoji";
+    let draftAvatarEmoji = EMOJI_PRESETS[0];
+    let draftAvatarImage = "";
+
+    // Pending callback for custom confirm modal
+    let pendingConfirmAction = null;
+
+    // =========================================================================
+    // UTILITY FUNCTIONS (DATE, PROGRESS, SANITIZATION)
+    // =========================================================================
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function sanitizeImageUrl(url) {
+      const trimmed = String(url || "").trim();
+      if (/^(https?:\/\/|data:image\/)/i.test(trimmed)) {
+        return trimmed;
+      }
+      return "";
+    }
+
+    function getTodayISO() {
+      const now = new Date();
+      const y = now.getFullYear();
+      const m = String(now.getMonth() + 1).padStart(2, "0");
+      const d = String(now.getDate()).padStart(2, "0");
+      return `${y}-${m}-${d}`;
+    }
+
+    function parseISODate(isoStr) {
+      if (!isoStr || typeof isoStr !== "string") {
+        const now = new Date();
+        return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      }
+      const parts = isoStr.split("-").map(Number);
+      if (parts.length !== 3 || parts.some(Number.isNaN)) {
+        const now = new Date();
+        return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      }
+      return new Date(parts[0], parts[1] - 1, parts[2]);
+    }
+
+    // Starting today = 1일째, next day = 2일째
+    function calculateDays(startDateStr) {
+      const start = parseISODate(startDateStr);
+      const today = parseISODate(getTodayISO());
+      const diffDays = Math.floor((today.getTime() - start.getTime()) / 86400000);
+      return Math.max(1, diffDays + 1);
+    }
+
+    // Format "YYYY-MM-DD" to "YY.MM.DD" (e.g. "26.11.30")
+    function formatShortDate(isoStr) {
+      const d = parseISODate(isoStr);
+      const yy = String(d.getFullYear()).slice(-2);
+      const mm = String(d.getMonth() + 1).padStart(2, "0");
+      const dd = String(d.getDate()).padStart(2, "0");
+      return `${yy}.${mm}.${dd}`;
+    }
+
+    function getTodayShortDate() {
+      return formatShortDate(getTodayISO());
+    }
+
+    // 365-day proportional progress bar width: Day 1 = 18%, Day 365 = 100%, growing every single day
+    function calcBarWidthPercent(days) {
+      const clamped = Math.max(1, Math.min(days, GOAL_DAYS));
+      const minWidth = 18;
+      const ratio = (clamped - 1) / (GOAL_DAYS - 1);
+      return +(minWidth + ratio * (100 - minWidth)).toFixed(3);
+    }
+
+    function calcProgressPercentText(days) {
+      const pct = Math.min(100, (days / GOAL_DAYS) * 100);
+      return pct.toFixed(1);
+    }
+
+    function getCategoryById(id) {
+      return DETOX_CATEGORIES.find((c) => c.id === id) || null;
+    }
+
+    function getParticipantMaxStreak(p) {
+      if (!p || !Array.isArray(p.items) || p.items.length === 0) return 0;
+      return Math.max(...p.items.map((item) => calculateDays(item.startDate)));
+    }
+
+    function generateId() {
+      if (typeof crypto !== "undefined" && crypto.randomUUID) {
+        return crypto.randomUUID();
+      }
+      return `p_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+    }
+
+    // =========================================================================
+    // TOAST & CUSTOM CONFIRM MODAL
+    // =========================================================================
+    function showToast(message, type = "info") {
+      const container = document.getElementById("toastContainer");
+      if (!container) return;
+
+      const styles = {
+        success: "bg-[#141923] border-[#34E5B8]/40 text-[#34E5B8]",
+        error: "bg-[#141923] border-[#FF6B81]/40 text-[#FF6B81]",
+        info: "bg-[#141923] border-[#58A6FF]/40 text-white",
+      };
+
+      const toast = document.createElement("div");
+      toast.className = `pointer-events-auto px-4 py-3 rounded-2xl border shadow-2xl text-xs sm:text-sm font-bold animate-pop ${styles[type] || styles.info}`;
+      toast.textContent = message;
+      container.appendChild(toast);
+
+      setTimeout(() => {
+        toast.style.opacity = "0";
+        toast.style.transition = "opacity 0.25s ease";
+        setTimeout(() => toast.remove(), 260);
+      }, 2400);
+    }
+
+    function openConfirmModal({ title, message, okText = "확인", onConfirm }) {
+      document.getElementById("confirmTitle").textContent = title;
+      document.getElementById("confirmMessage").textContent = message;
+      document.getElementById("confirmOkBtn").textContent = okText;
+      pendingConfirmAction = onConfirm;
+      document.getElementById("confirmModal").classList.remove("hidden");
+    }
+
+    function closeConfirmModal() {
+      pendingConfirmAction = null;
+      document.getElementById("confirmModal").classList.add("hidden");
+    }
+
+    // =========================================================================
+    // STORAGE & REAL-TIME SYNC (FIRESTORE + LOCAL STORAGE FALLBACK)
+    // =========================================================================
+    function updateSyncBadge(mode, text) {
+      const dot = document.getElementById("syncDot");
+      const label = document.getElementById("syncText");
+      if (!dot || !label) return;
+
+      label.textContent = text;
+      dot.classList.remove("bg-[#34E5B8]", "bg-[#FBBF24]", "bg-[#58A6FF]", "animate-pulse");
+      if (mode === "cloud") {
+        dot.classList.add("bg-[#34E5B8]");
+      } else if (mode === "local") {
+        dot.classList.add("bg-[#FBBF24]");
+      } else {
+        dot.classList.add("bg-[#58A6FF]", "animate-pulse");
+      }
+    }
+
+    function createStarterSample() {
+      const d18 = new Date();
+      d18.setDate(d18.getDate() - 17);
+      const d7 = new Date();
+      d7.setDate(d7.getDate() - 6);
+      const toIso = (d) =>
+        `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+      return [
+        {
+          id: "sample_starter_1",
+          name: "도헌냥이",
+          subtitle: "로맨스 악셀 · 집필 중",
+          avatarType: "emoji",
+          avatarEmoji: "🐱",
+          avatarImage: "",
+          ringColor: "#58A6FF",
+          items: [
+            { categoryId: "third_leg", startDate: toIso(d18), isPrivate: true, failCount: 0 },
+            { categoryId: "youtube", startDate: toIso(d7), isPrivate: false, failCount: 0 },
+            { categoryId: "game", startDate: toIso(d7), isPrivate: false, failCount: 0 },
+          ],
+          memo: "예외 · 필요한 영상 · 같이 하는 게임",
+          cheers: 3,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+      ];
+    }
+
+    function loadFromLocalStorage() {
+      try {
+        const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+        if (raw === null) {
+          participants = createStarterSample();
+          saveToLocalStorage();
+        } else {
+          const parsed = JSON.parse(raw);
+          participants = Array.isArray(parsed) ? parsed : [];
+        }
+      } catch (err) {
+        console.error("localStorage load error:", err);
+        participants = [];
+      }
+    }
+
+    function saveToLocalStorage() {
+      try {
+        localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(participants));
+      } catch (err) {
+        console.error("localStorage save error:", err);
+        showToast("브라우저 저장 공간이 부족합니다.", "error");
+      }
+    }
+
+    function activateLocalMode() {
+      useCloud = false;
+      updateSyncBadge("local", "로컬 저장 모드");
+      loadFromLocalStorage();
+      renderAll();
+    }
+
+    async function initCloudAndSync() {
+      const hasConfig = typeof __firebase_config !== "undefined" && __firebase_config;
+      if (!hasConfig) {
+        activateLocalMode();
+        return;
+      }
+
+      try {
+        updateSyncBadge("connecting", "동기화 중");
+        const firebaseConfig =
+          typeof __firebase_config === "string"
+            ? JSON.parse(__firebase_config)
+            : __firebase_config;
+
+        if (!firebaseConfig || !firebaseConfig.apiKey) {
+          activateLocalMode();
+          return;
+        }
+
+        appId = typeof __app_id !== "undefined" && __app_id ? String(__app_id) : "default-app-id";
+        const app = initializeApp(firebaseConfig);
+        auth = getAuth(app);
+        db = getFirestore(app);
+
+        // Authenticate BEFORE any Firestore operation
+        if (typeof __initial_auth_token !== "undefined" && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+
+        currentUser = auth.currentUser;
+        if (!currentUser) {
+          activateLocalMode();
+          return;
+        }
+
+        useCloud = true;
+        updateSyncBadge("cloud", "실시간 동기화");
+
+        const colRef = collection(db, "artifacts", appId, "public", "data", "participants");
+        onSnapshot(
+          colRef,
+          (snapshot) => {
+            const list = [];
+            snapshot.forEach((docSnap) => {
+              const data = docSnap.data();
+              if (data && data.name) {
+                list.push({ ...data, id: data.id || docSnap.id });
+              }
+            });
+            participants = list;
+            renderAll();
+          },
+          (error) => {
+            console.error("Firestore snapshot error:", error);
+            activateLocalMode();
+          }
+        );
+      } catch (err) {
+        console.error("Firebase init error, falling back to local mode:", err);
+        activateLocalMode();
+      }
+    }
+
+    async function saveParticipantRecord(record) {
+      if (useCloud && db && currentUser) {
+        try {
+          const ref = doc(db, "artifacts", appId, "public", "data", "participants", record.id);
+          await setDoc(ref, record);
+          return true;
+        } catch (err) {
+          console.error("Firestore save error:", err);
+          showToast("클라우드 저장에 실패해 로컬에 저장합니다.", "error");
+        }
+      }
+
+      const idx = participants.findIndex((p) => p.id === record.id);
+      if (idx >= 0) {
+        participants[idx] = record;
+      } else {
+        participants.push(record);
+      }
+      saveToLocalStorage();
+      renderAll();
+      return true;
+    }
+
+    async function updateParticipantRecord(id, partial) {
+      if (useCloud && db && currentUser) {
+        try {
+          const ref = doc(db, "artifacts", appId, "public", "data", "participants", id);
+          await updateDoc(ref, partial);
+          return true;
+        } catch (err) {
+          console.error("Firestore update error:", err);
+        }
+      }
+
+      const idx = participants.findIndex((p) => p.id === id);
+      if (idx >= 0) {
+        participants[idx] = { ...participants[idx], ...partial };
+        saveToLocalStorage();
+        renderAll();
+      }
+      return true;
+    }
+
+    async function deleteParticipantRecord(id) {
+      if (useCloud && db && currentUser) {
+        try {
+          const ref = doc(db, "artifacts", appId, "public", "data", "participants", id);
+          await deleteDoc(ref);
+          return true;
+        } catch (err) {
+          console.error("Firestore delete error:", err);
+        }
+      }
+
+      participants = participants.filter((p) => p.id !== id);
+      saveToLocalStorage();
+      renderAll();
+      return true;
+    }
+
+    // =========================================================================
+    // EDITOR MODAL SETUP & INTERACTIONS
+    // =========================================================================
+    function buildEditorStaticControls() {
+      const todayIso = getTodayISO();
+
+      // Update header date immediately
+      const todayHeaderEl = document.getElementById("todayHeaderDate");
+      if (todayHeaderEl) {
+        todayHeaderEl.textContent = `${getTodayShortDate()} 기준`;
+      }
+
+      // 1. Ring color swatches
+      const ringPicker = document.getElementById("ringColorPicker");
+      ringPicker.innerHTML = RING_COLORS.map(
+        (color) => `
+          <button
+            type="button"
+            data-ring-color="${color}"
+            class="w-6 h-6 rounded-full border-2 border-transparent hover:scale-110 transition-transform cursor-pointer"
+            style="background-color: ${color};"
+            aria-label="테두리 색상 ${color}"
+          ></button>
+        `
+      ).join("");
+
+      // 2. Emoji avatar presets
+      const emojiPicker = document.getElementById("emojiAvatarPicker");
+      emojiPicker.innerHTML = EMOJI_PRESETS.map(
+        (emoji) => `
+          <button
+            type="button"
+            data-emoji="${emoji}"
+            class="w-9 h-9 rounded-xl bg-[#141923] hover:bg-white/10 border border-white/10 flex items-center justify-center text-lg transition-colors cursor-pointer"
+          >${emoji}</button>
+        `
+      ).join("");
+
+      // 3. Seven selectable detox categories checklist
+      const checklist = document.getElementById("itemsChecklist");
+      checklist.innerHTML = DETOX_CATEGORIES.map(
+        (cat) => `
+          <div id="row_${cat.id}" class="rounded-2xl bg-[#0A0D12] border border-white/10 p-3.5 transition-colors">
+            <label for="check_${cat.id}" class="flex items-center justify-between gap-3 cursor-pointer select-none">
+              <div class="flex items-center gap-3 min-w-0">
+                <input
+                  id="check_${cat.id}"
+                  data-cat-check="${cat.id}"
+                  type="checkbox"
+                  class="w-4 h-4 rounded accent-[#58A6FF] cursor-pointer"
+                />
+                <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background-color: ${cat.color};"></span>
+                <span class="text-sm font-bold text-white truncate">${cat.emoji} ${cat.label}</span>
+              </div>
+              <span id="dayPreview_${cat.id}" class="hidden text-xs font-extrabold px-2.5 py-1 rounded-full text-[#0A0D12] shrink-0" style="background-color: ${cat.color};">1일째</span>
+            </label>
+
+            <div id="opts_${cat.id}" class="hidden mt-3 pt-3 border-t border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div class="flex items-center gap-2">
+                <label for="date_${cat.id}" class="text-xs font-semibold text-[#8B949E] shrink-0">시작일</label>
+                <input
+                  id="date_${cat.id}"
+                  type="date"
+                  value="${todayIso}"
+                  max="${todayIso}"
+                  class="px-3 py-1.5 rounded-xl bg-[#141923] border border-white/10 text-xs font-semibold text-white focus:outline-none focus:border-[#58A6FF]"
+                />
+              </div>
+
+              <label for="private_${cat.id}" class="inline-flex items-center gap-2 text-xs font-medium text-[#C9D1D9] cursor-pointer select-none">
+                <input
+                  id="private_${cat.id}"
+                  type="checkbox"
+                  ${cat.defaultPrivateOption ? "checked" : ""}
+                  class="w-3.5 h-3.5 rounded accent-[#B08DFF] cursor-pointer"
+                />
+                <span>'비공개 항목'으로 표기</span>
+              </label>
+            </div>
+          </div>
+        `
+      ).join("");
+
+      // Backdrop & Escape key closing for modals
+      document.getElementById("editorModal").addEventListener("click", (e) => {
+        if (e.target.id === "editorModal") closeEditorModal();
+      });
+      document.getElementById("confirmModal").addEventListener("click", (e) => {
+        if (e.target.id === "confirmModal") closeConfirmModal();
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          if (!document.getElementById("confirmModal").classList.contains("hidden")) {
+            closeConfirmModal();
+          } else if (!document.getElementById("editorModal").classList.contains("hidden")) {
+            closeEditorModal();
+          }
+        }
+      });
+    }
+
+    function updateAvatarPreview() {
+      const ringEl = document.getElementById("previewAvatarRing");
+      const innerEl = document.getElementById("previewAvatarInner");
+      if (!ringEl || !innerEl) return;
+
+      ringEl.style.backgroundColor = draftRingColor;
+
+      // Highlight active ring swatch
+      document.querySelectorAll("#ringColorPicker [data-ring-color]").forEach((btn) => {
+        const isSelected = btn.getAttribute("data-ring-color") === draftRingColor;
+        btn.classList.toggle("border-white", isSelected);
+        btn.classList.toggle("scale-110", isSelected);
+        btn.classList.toggle("border-transparent", !isSelected);
+      });
+
+      const safeUrl = sanitizeImageUrl(draftAvatarImage);
+      if (draftAvatarType === "image" && safeUrl) {
+        innerEl.innerHTML = `<img src="${escapeHtml(safeUrl)}" alt="프로필 미리보기" class="w-full h-full object-cover" />`;
+        const imgEl = innerEl.querySelector("img");
+        if (imgEl) {
+          imgEl.onerror = () => {
+            innerEl.textContent = draftAvatarEmoji || "🐱";
+          };
+        }
+      } else {
+        innerEl.textContent = draftAvatarEmoji || "🐱";
+      }
+    }
+
+    function compressUploadedImage(file) {
+      return new Promise((resolve, reject) => {
+        if (!file.type.startsWith("image/")) {
+          reject(new Error("이미지 파일만 업로드할 수 있습니다."));
+          return;
+        }
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error("파일 읽기 실패"));
+        reader.onload = (ev) => {
+          const img = new Image();
+          img.onerror = () => reject(new Error("이미지 디코딩 실패"));
+          img.onload = () => {
+            const size = 240;
+            const canvas = document.createElement("canvas");
+            canvas.width = size;
+            canvas.height = size;
+            const ctx = canvas.getContext("2d");
+
+            // Center-crop square
+            const minSide = Math.min(img.width, img.height);
+            const sx = (img.width - minSide) / 2;
+            const sy = (img.height - minSide) / 2;
+            ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+
+            // Compress under 50KB JPEG base64
+            let quality = 0.8;
+            let dataUrl = canvas.toDataURL("image/jpeg", quality);
+            while (dataUrl.length > 65000 && quality > 0.35) {
+              quality -= 0.1;
+              dataUrl = canvas.toDataURL("image/jpeg", quality);
+            }
+            resolve(dataUrl);
+          };
+          img.src = ev.target.result;
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    function syncItemRowVisibility(catId) {
+      const checkEl = document.getElementById(`check_${catId}`);
+      const optsEl = document.getElementById(`opts_${catId}`);
+      const rowEl = document.getElementById(`row_${catId}`);
+      const dateEl = document.getElementById(`date_${catId}`);
+      const previewEl = document.getElementById(`dayPreview_${catId}`);
+      if (!checkEl || !optsEl || !rowEl) return;
+
+      const checked = checkEl.checked;
+      optsEl.classList.toggle("hidden", !checked);
+      previewEl.classList.toggle("hidden", !checked);
+      rowEl.classList.toggle("border-[#58A6FF]/50", checked);
+      rowEl.classList.toggle("border-white/10", !checked);
+
+      if (checked && dateEl && previewEl) {
+        const days = calculateDays(dateEl.value || getTodayISO());
+        previewEl.textContent = `${days}일째`;
+      }
+    }
+
+    function updateSelectedCountBadge() {
+      const checkedCount = document.querySelectorAll('#itemsChecklist [data-cat-check]:checked').length;
+      const badge = document.getElementById("selectedCountBadge");
+      if (badge) {
+        badge.textContent = `${checkedCount}개 선택됨`;
+      }
+    }
+
+    function showFormError(msg) {
+      const box = document.getElementById("formErrorBox");
+      if (!box) return;
+      if (!msg) {
+        box.textContent = "";
+        box.classList.add("hidden");
+      } else {
+        box.textContent = msg;
+        box.classList.remove("hidden");
+      }
+    }
+
+    function openEditorModal(participantId) {
+      const modal = document.getElementById("editorModal");
+      const titleEl = document.getElementById("modalTitle");
+      const idInput = document.getElementById("editParticipantId");
+      const nameInput = document.getElementById("nameInput");
+      const subtitleInput = document.getElementById("subtitleInput");
+      const memoInput = document.getElementById("memoInput");
+      const urlInput = document.getElementById("avatarUrlInput");
+      const todayIso = getTodayISO();
+
+      showFormError("");
+
+      const existing = participantId ? participants.find((p) => p.id === participantId) : null;
+
+      if (existing) {
+        titleEl.textContent = "내 근황 수정하기";
+        idInput.value = existing.id;
+        nameInput.value = existing.name || "";
+        subtitleInput.value = existing.subtitle || "";
+        memoInput.value = existing.memo || "";
+
+        draftRingColor = existing.ringColor || RING_COLORS[0];
+        draftAvatarType = existing.avatarType || "emoji";
+        draftAvatarEmoji = existing.avatarEmoji || EMOJI_PRESETS[0];
+        draftAvatarImage = existing.avatarImage || "";
+        urlInput.value =
+          draftAvatarType === "image" && /^https?:\/\//i.test(draftAvatarImage)
+            ? draftAvatarImage
+            : "";
+
+        const itemMap = new Map((existing.items || []).map((item) => [item.categoryId, item]));
+        DETOX_CATEGORIES.forEach((cat) => {
+          const saved = itemMap.get(cat.id);
+          const checkEl = document.getElementById(`check_${cat.id}`);
+          const dateEl = document.getElementById(`date_${cat.id}`);
+          const privEl = document.getElementById(`private_${cat.id}`);
+
+          dateEl.max = todayIso;
+          if (saved) {
+            checkEl.checked = true;
+            dateEl.value = saved.startDate || todayIso;
+            privEl.checked = Boolean(saved.isPrivate);
+          } else {
+            checkEl.checked = false;
+            dateEl.value = todayIso;
+            privEl.checked = Boolean(cat.defaultPrivateOption);
+          }
+          syncItemRowVisibility(cat.id);
+        });
+      } else {
+        titleEl.textContent = "내 근황 등록하기";
+        idInput.value = "";
+        nameInput.value = "";
+        subtitleInput.value = "";
+        memoInput.value = "";
+        urlInput.value = "";
+
+        draftRingColor = RING_COLORS[0];
+        draftAvatarType = "emoji";
+        draftAvatarEmoji = EMOJI_PRESETS[0];
+        draftAvatarImage = "";
+
+        DETOX_CATEGORIES.forEach((cat) => {
+          const checkEl = document.getElementById(`check_${cat.id}`);
+          const dateEl = document.getElementById(`date_${cat.id}`);
+          const privEl = document.getElementById(`private_${cat.id}`);
+          checkEl.checked = false;
+          dateEl.max = todayIso;
+          dateEl.value = todayIso;
+          privEl.checked = Boolean(cat.defaultPrivateOption);
+          syncItemRowVisibility(cat.id);
+        });
+      }
+
+      updateAvatarPreview();
+      updateSelectedCountBadge();
+      modal.classList.remove("hidden");
+      setTimeout(() => nameInput.focus(), 60);
+    }
+
+    function closeEditorModal() {
+      document.getElementById("editorModal").classList.add("hidden");
+      showFormError("");
+    }
+
+    async function handleFormSubmit(e) {
+      e.preventDefault();
+      showFormError("");
+
+      const editId = document.getElementById("editParticipantId").value.trim();
+      const name = document.getElementById("nameInput").value.trim();
+      const subtitle = document.getElementById("subtitleInput").value.trim();
+      const memo = document.getElementById("memoInput").value.trim();
+
+      if (!name) {
+        showFormError("이름(닉네임)을 입력해 주세요.");
+        return;
+      }
+
+      const existing = editId ? participants.find((p) => p.id === editId) : null;
+      const existingItemMap = new Map(
+        ((existing && existing.items) || []).map((item) => [item.categoryId, item])
+      );
+
+      const selectedItems = [];
+      const todayIso = getTodayISO();
+
+      DETOX_CATEGORIES.forEach((cat) => {
+        const checkEl = document.getElementById(`check_${cat.id}`);
+        if (checkEl && checkEl.checked) {
+          const dateEl = document.getElementById(`date_${cat.id}`);
+          const privEl = document.getElementById(`private_${cat.id}`);
+          const prevItem = existingItemMap.get(cat.id);
+          const chosenDate = dateEl && dateEl.value ? dateEl.value : todayIso;
+
+          selectedItems.push({
+            categoryId: cat.id,
+            startDate: chosenDate > todayIso ? todayIso : chosenDate,
+            isPrivate: Boolean(privEl && privEl.checked),
+            failCount: prevItem ? Number(prevItem.failCount || 0) : 0,
+          });
+        }
+      });
+
+      if (selectedItems.length === 0) {
+        showFormError("최소 1개 이상의 참가 항목을 선택해 주세요.");
+        return;
+      }
+
+      const saveBtn = document.getElementById("saveParticipantBtn");
+      saveBtn.disabled = true;
+      saveBtn.textContent = "저장 중...";
+
+      try {
+        const safeImage = draftAvatarType === "image" ? sanitizeImageUrl(draftAvatarImage) : "";
+        const now = Date.now();
+        const record = {
+          id: existing ? existing.id : generateId(),
+          name,
+          subtitle,
+          avatarType: safeImage ? "image" : "emoji",
+          avatarEmoji: draftAvatarEmoji || "🐱",
+          avatarImage: safeImage,
+          ringColor: draftRingColor || RING_COLORS[0],
+          items: selectedItems,
+          memo,
+          cheers: existing ? Number(existing.cheers || 0) : 0,
+          createdAt: existing ? Number(existing.createdAt || now) : now,
+          updatedAt: now,
+        };
+
+        await saveParticipantRecord(record);
+        closeEditorModal();
+        showToast(existing ? "근황이 수정되었습니다." : "참여 등록이 완료되었습니다.", "success");
+      } catch (err) {
+        console.error("Save participant error:", err);
+        showFormError("저장 중 오류가 발생했습니다. 다시 시도해 주세요.");
+      } finally {
+        saveBtn.disabled = false;
+        saveBtn.textContent = "저장하기";
+      }
+    }
+
+    // =========================================================================
+    // CARD ACTIONS (CHEER, FAIL RESET, DELETE)
+    // =========================================================================
+    async function handleCheer(id, btnEl) {
+      const target = participants.find((p) => p.id === id);
+      if (!target) return;
+
+      // Floating +1 visual feedback
+      if (btnEl) {
+        const rect = btnEl.getBoundingClientRect();
+        const floater = document.createElement("span");
+        floater.textContent = "+1 🔥";
+        floater.className = "fixed z-50 text-xs font-extrabold text-[#FBBF24] pointer-events-none animate-float-up";
+        floater.style.left = `${rect.left + rect.width / 2 - 14}px`;
+        floater.style.top = `${rect.top - 6}px`;
+        document.body.appendChild(floater);
+        setTimeout(() => floater.remove(), 820);
+      }
+
+      const nextCheers = Number(target.cheers || 0) + 1;
+      await updateParticipantRecord(id, { cheers: nextCheers, updatedAt: Date.now() });
+    }
+
+    function handleFailResetItem(id, catId, label) {
+      const target = participants.find((p) => p.id === id);
+      if (!target) return;
+
+      const todayShort = getTodayShortDate();
+      openConfirmModal({
+        title: "항목 실패 · 오늘부터 재시작",
+        message: `"${label}" 항목을 오늘(${todayShort}) 기준으로 1일째부터 다시 시작할까요? 재도전 횟수가 1회 기록됩니다.`,
+        okText: "오늘부터 재시작",
+        onConfirm: async () => {
+          const todayIso = getTodayISO();
+          const updatedItems = (target.items || []).map((item) => {
+            if (item.categoryId !== catId) return item;
+            return {
+              ...item,
+              startDate: todayIso,
+              failCount: Number(item.failCount || 0) + 1,
+            };
+          });
+          await updateParticipantRecord(id, { items: updatedItems, updatedAt: Date.now() });
+          showToast(`"${label}" 항목이 1일째부터 다시 시작되었습니다.`, "info");
+        },
+      });
+    }
+
+    function handleDeleteParticipant(id, name) {
+      openConfirmModal({
+        title: "근황 카드 삭제",
+        message: `"${name}" 님의 디톡스 근황 카드를 삭제할까요? 삭제 후에는 복구할 수 없습니다.`,
+        okText: "삭제하기",
+        onConfirm: async () => {
+          await deleteParticipantRecord(id);
+          showToast(`"${name}" 님의 카드가 삭제되었습니다.`, "info");
+        },
+      });
+    }
+
+    // =========================================================================
+    // RENDERING (STATS, FILTER BAR, PARTICIPANT CARDS)
+    // =========================================================================
+    function renderSummaryStats() {
+      const todayEl = document.getElementById("todayHeaderDate");
+      const countEl = document.getElementById("statMemberCount");
+      const maxEl = document.getElementById("statMaxStreak");
+
+      if (todayEl) todayEl.textContent = `${getTodayShortDate()} 기준`;
+      if (countEl) countEl.textContent = `${participants.length}명`;
+
+      const globalMax = participants.reduce((acc, p) => Math.max(acc, getParticipantMaxStreak(p)), 0);
+      if (maxEl) maxEl.textContent = `${globalMax}일`;
+    }
+
+    function renderFilterBar() {
+      const bar = document.getElementById("categoryFilterBar");
+      if (!bar) return;
+
+      const counts = {};
+      participants.forEach((p) => {
+        (p.items || []).forEach((item) => {
+          counts[item.categoryId] = (counts[item.categoryId] || 0) + 1;
+        });
+      });
+
+      const allPill = `
+        <button
+          type="button"
+          data-filter="all"
+          class="shrink-0 px-3.5 py-2 rounded-2xl text-xs font-bold transition-all cursor-pointer border ${
+            activeFilter === "all"
+              ? "bg-[#58A6FF] text-[#0A0D12] border-[#58A6FF] shadow-md shadow-[#58A6FF]/20"
+              : "bg-[#141923] text-[#C9D1D9] border-white/10 hover:bg-[#19202D]"
+          }"
+        >
+          전체 <span class="opacity-75 ml-0.5">${participants.length}</span>
+        </button>
+      `;
+
+      const catPills = DETOX_CATEGORIES.map((cat) => {
+        const isActive = activeFilter === cat.id;
+        const cnt = counts[cat.id] || 0;
+        return `
+          <button
+            type="button"
+            data-filter="${cat.id}"
+            class="shrink-0 px-3.5 py-2 rounded-2xl text-xs font-bold transition-all cursor-pointer border ${
+              isActive
+                ? "text-[#0A0D12] shadow-md"
+                : "bg-[#141923] text-[#C9D1D9] border-white/10 hover:bg-[#19202D]"
+            }"
+            ${isActive ? `style="background-color: ${cat.color}; border-color: ${cat.color};"` : ""}
+          >
+            ${cat.emoji} ${cat.label} <span class="opacity-75 ml-0.5">${cnt}</span>
+          </button>
+        `;
+      }).join("");
+
+      bar.innerHTML = allPill + catPills;
+    }
+
+    function renderCards() {
+      const grid = document.getElementById("cardsGrid");
+      const emptyState = document.getElementById("emptyState");
+      if (!grid || !emptyState) return;
+
+      let list = participants.filter((p) => {
+        if (activeFilter === "all") return true;
+        return (p.items || []).some((item) => item.categoryId === activeFilter);
+      });
+
+      list = [...list].sort((a, b) => {
+        if (sortMode === "recent") {
+          return Number(b.createdAt || 0) - Number(a.createdAt || 0);
+        }
+        if (sortMode === "cheers") {
+          return Number(b.cheers || 0) - Number(a.cheers || 0);
+        }
+        return getParticipantMaxStreak(b) - getParticipantMaxStreak(a);
+      });
+
+      if (list.length === 0) {
+        grid.innerHTML = "";
+        emptyState.classList.remove("hidden");
+        return;
+      }
+
+      emptyState.classList.add("hidden");
+
+      const tick30 = calcBarWidthPercent(30);
+      const tick100 = calcBarWidthPercent(100);
+      const tick200 = calcBarWidthPercent(200);
+      const todayShort = getTodayShortDate();
+
+      grid.innerHTML = list
+        .map((p) => {
+          const safeName = escapeHtml(p.name || "익명");
+          const safeSub = escapeHtml(p.subtitle || "");
+          const safeMemo = escapeHtml(p.memo || "");
+          const ringColor = p.ringColor || "#58A6FF";
+          const safeAvatarImg = p.avatarType === "image" ? sanitizeImageUrl(p.avatarImage) : "";
+          const fallbackEmoji = escapeHtml(p.avatarEmoji || "🐱");
+
+          const avatarHtml = safeAvatarImg
+            ? `<img src="${escapeHtml(safeAvatarImg)}" alt="${safeName}" class="w-full h-full object-cover" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" /><span class="hidden w-full h-full items-center justify-center text-2xl sm:text-3xl">${fallbackEmoji}</span>`
+            : `<span class="w-full h-full flex items-center justify-center text-2xl sm:text-3xl">${fallbackEmoji}</span>`;
+
+          // Sort items inside card by streak descending
+          const sortedItems = [...(p.items || [])].sort(
+            (a, b) => calculateDays(b.startDate) - calculateDays(a.startDate)
+          );
+
+          const itemsHtml = sortedItems
+            .map((item) => {
+              const cat = getCategoryById(item.categoryId);
+              if (!cat) return "";
+              const days = calculateDays(item.startDate);
+              const widthPct = calcBarWidthPercent(days);
+              const pctText = calcProgressPercentText(days);
+              const sinceText = formatShortDate(item.startDate);
+              const displayLabel = item.isPrivate ? "비공개 항목" : cat.label;
+              const prefixIcon = item.isPrivate ? "🔒" : cat.emoji;
+              const failCount = Number(item.failCount || 0);
+
+              return `
+                <div class="space-y-1.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <span class="text-sm sm:text-[15px] font-extrabold text-white truncate">${prefixIcon} ${escapeHtml(displayLabel)}</span>
+                      ${
+                        failCount > 0
+                          ? `<span class="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#FF6B81]/15 text-[#FF6B81] border border-[#FF6B81]/25">재도전 ${failCount}회</span>`
+                          : ""
+                      }
+                    </div>
+                    <div class="flex items-center gap-2 shrink-0">
+                      <span class="text-[11px] font-bold tracking-wide text-[#8B949E]">SINCE ${sinceText}</span>
+                      <button
+                        type="button"
+                        data-action="reset-item"
+                        data-id="${escapeHtml(p.id)}"
+                        data-cat="${escapeHtml(item.categoryId)}"
+                        data-label="${escapeHtml(displayLabel)}"
+                        class="px-2.5 py-1 rounded-lg bg-[#FF6B81]/15 hover:bg-[#FF6B81]/25 active:scale-95 border border-[#FF6B81]/35 text-[11px] font-extrabold text-[#FF6B81] transition-all cursor-pointer"
+                      >
+                        실패
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- 365-Day Progress Track -->
+                  <div class="relative h-10 sm:h-11 w-full rounded-2xl bg-[#1A2130] border border-white/5 overflow-hidden">
+                    <!-- Milestone ticks (30d, 100d, 200d) -->
+                    <div class="pointer-events-none absolute inset-y-0 w-px bg-white/15" style="left: ${tick30}%;" title="30일"></div>
+                    <div class="pointer-events-none absolute inset-y-0 w-px bg-white/15" style="left: ${tick100}%;" title="100일"></div>
+                    <div class="pointer-events-none absolute inset-y-0 w-px bg-white/15" style="left: ${tick200}%;" title="200일"></div>
+
+                    <!-- Dynamic Colored Bar -->
+                    <div
+                      class="relative z-10 h-full rounded-2xl flex items-center justify-end pr-3.5 transition-all duration-500 shadow-sm"
+                      style="width: ${widthPct}%; min-width: 72px; background-color: ${cat.color};"
+                    >
+                      <span class="text-sm sm:text-base font-black text-[#0A0D12] tracking-tight whitespace-nowrap">${days}일째</span>
+                    </div>
+                  </div>
+
+                  <div class="flex items-center justify-between text-[11px] text-[#6B7280] px-0.5">
+                    <span>목표 365일 · 30일 / 100일 / 200일 눈금</span>
+                    <span class="font-semibold text-[#9CA3AF]">${days} / ${GOAL_DAYS}일 (${pctText}%)</span>
+                  </div>
+                </div>
+              `;
+            })
+            .join("");
+
+          return `
+            <article class="bg-[#141923] hover:bg-[#161C28] border border-white/5 rounded-3xl p-5 sm:p-6 flex flex-col justify-between gap-5 shadow-xl transition-colors">
+              <div class="space-y-5">
+                <!-- Profile Header -->
+                <div class="flex items-start justify-between gap-3">
+                  <div class="flex items-center gap-4 min-w-0">
+                    <div class="w-16 h-16 sm:w-[74px] sm:h-[74px] rounded-full p-[3px] shrink-0 shadow-lg" style="background-color: ${ringColor};">
+                      <div class="w-full h-full rounded-full bg-[#1C2331] overflow-hidden">
+                        ${avatarHtml}
+                      </div>
+                    </div>
+                    <div class="min-w-0">
+                      <h3 class="text-xl sm:text-2xl font-black text-white tracking-tight truncate">${safeName}</h3>
+                      ${
+                        safeSub
+                          ? `<p class="text-xs sm:text-sm font-medium text-[#8B949E] mt-0.5 truncate">${safeSub}</p>`
+                          : `<p class="text-xs text-[#6B7280] mt-0.5">디톡스 챌린지 진행 중</p>`
+                      }
+                    </div>
+                  </div>
+
+                  <!-- Action Icons (Export PNG / Edit / Delete) -->
+                  <div class="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      data-action="export-png"
+                      data-id="${escapeHtml(p.id)}"
+                      title="PNG 카드 저장"
+                      class="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-[#C9D1D9] hover:text-white transition-colors cursor-pointer"
+                    >
+                      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                        <polyline points="7 10 12 15 17 10"></polyline>
+                        <line x1="12" y1="15" x2="12" y2="3"></line>
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      data-action="edit"
+                      data-id="${escapeHtml(p.id)}"
+                      title="수정"
+                      class="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-[#C9D1D9] hover:text-white transition-colors cursor-pointer"
+                    >
+                      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
+                        <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      data-action="delete"
+                      data-id="${escapeHtml(p.id)}"
+                      data-name="${safeName}"
+                      title="삭제"
+                      class="p-2 rounded-xl bg-white/5 hover:bg-[#FF6B81]/20 text-[#8B949E] hover:text-[#FF6B81] transition-colors cursor-pointer"
+                    >
+                      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <polyline points="3 6 5 6 21 6"></polyline>
+                        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+                        <path d="M10 11v6"></path>
+                        <path d="M14 11v6"></path>
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Section Heading -->
+                <div class="text-base sm:text-lg font-extrabold text-[#58A6FF] tracking-tight">도파민 디톡스</div>
+
+                <!-- Inner Dark Status Box -->
+                <div class="bg-[#0D1119] border border-white/5 rounded-2xl p-4 sm:p-5 space-y-5">
+                  ${itemsHtml}
+                  ${
+                    safeMemo
+                      ? `<div class="pt-3 border-t border-white/5 text-xs text-[#8B949E] leading-relaxed">${safeMemo}</div>`
+                      : ""
+                  }
+                </div>
+              </div>
+
+              <!-- Card Footer -->
+              <div class="flex items-center justify-between pt-1">
+                <button
+                  type="button"
+                  data-action="cheer"
+                  data-id="${escapeHtml(p.id)}"
+                  class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl bg-[#0D1119] hover:bg-[#1E2636] active:scale-95 border border-white/10 text-xs font-bold text-white transition-all cursor-pointer"
+                >
+                  <span>🔥</span>
+                  <span>응원</span>
+                  <span class="text-[#FBBF24] font-extrabold">${Number(p.cheers || 0)}</span>
+                </button>
+                <span class="text-xs font-semibold text-[#6B7280]">${todayShort} 기준</span>
+              </div>
+            </article>
+          `;
+        })
+        .join("");
+    }
+
+    function renderAll() {
+      renderSummaryStats();
+      renderFilterBar();
+      renderCards();
+    }
+
+    // =========================================================================
+    // PNG CARD EXPORT (HTML5 CANVAS)
+    // =========================================================================
+    function drawRoundedRect(ctx, x, y, w, h, r) {
+      const radius = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.arcTo(x + w, y, x + w, y + h, radius);
+      ctx.arcTo(x + w, y + h, x, y + h, radius);
+      ctx.arcTo(x, y + h, x, y, radius);
+      ctx.arcTo(x, y, x + w, y, radius);
+      ctx.closePath();
+    }
+
+    function loadImageForCanvas(src) {
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        img.onload = () => resolve(img);
+        img.onerror = () => resolve(null);
+        img.src = src;
+      });
+    }
+
+    async function exportCardAsPng(id) {
+      const p = participants.find((item) => item.id === id);
+      if (!p) return;
+
+      try {
+        const sortedItems = [...(p.items || [])].sort(
+          (a, b) => calculateDays(b.startDate) - calculateDays(a.startDate)
+        );
+        const itemCount = Math.max(1, sortedItems.length);
+        const hasMemo = Boolean(p.memo && p.memo.trim());
+
+        const width = 720;
+        const boxPadY = 28;
+        const itemHeight = 104;
+        const memoHeight = hasMemo ? 44 : 0;
+        const boxHeight = boxPadY * 2 + itemCount * itemHeight + memoHeight;
+        const height = 248 + boxHeight + 56;
+
+        const scale = 2;
+        const canvas = document.createElement("canvas");
+        canvas.width = width * scale;
+        canvas.height = height * scale;
+        const ctx = canvas.getContext("2d");
+        ctx.scale(scale, scale);
+
+        const fontBase = '"Pretendard Variable", Pretendard, Inter, -apple-system, sans-serif';
+
+        // Outer Dark Background
+        ctx.fillStyle = "#0A0D12";
+        ctx.fillRect(0, 0, width, height);
+
+        // Profile Avatar Ring & Image/Emoji
+        const avatarX = 48;
+        const avatarY = 44;
+        const avatarSize = 112;
+        const centerX = avatarX + avatarSize / 2;
+        const centerY = avatarY + avatarSize / 2;
+
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, avatarSize / 2, 0, Math.PI * 2);
+        ctx.fillStyle = p.ringColor || "#58A6FF";
+        ctx.fill();
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, avatarSize / 2 - 4, 0, Math.PI * 2);
+        ctx.clip();
+        ctx.fillStyle = "#1C2331";
+        ctx.fillRect(avatarX, avatarY, avatarSize, avatarSize);
+
+        let drawnImg = false;
+        if (p.avatarType === "image" && sanitizeImageUrl(p.avatarImage)) {
+          const loadedImg = await loadImageForCanvas(p.avatarImage);
+          if (loadedImg) {
+            const minSide = Math.min(loadedImg.width, loadedImg.height);
+            const sx = (loadedImg.width - minSide) / 2;
+            const sy = (loadedImg.height - minSide) / 2;
+            ctx.drawImage(loadedImg, sx, sy, minSide, minSide, avatarX + 4, avatarY + 4, avatarSize - 8, avatarSize - 8);
+            drawnImg = true;
+          }
+        }
+        if (!drawnImg) {
+          ctx.font = `48px ${fontBase}`;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(p.avatarEmoji || "🐱", centerX, centerY + 3);
+        }
+        ctx.restore();
+
+        // Name & Subtitle
+        ctx.textAlign = "left";
+        ctx.textBaseline = "alphabetic";
+        ctx.fillStyle = "#FFFFFF";
+        ctx.font = `800 40px ${fontBase}`;
+        ctx.fillText(p.name || "익명", 184, 96);
+
+        ctx.fillStyle = "#8B949E";
+        ctx.font = `500 20px ${fontBase}`;
+        ctx.fillText(p.subtitle || "디톡스 챌린지 진행 중", 184, 132);
+
+        // Section Heading
+        ctx.fillStyle = "#58A6FF";
+        ctx.font = `800 28px ${fontBase}`;
+        ctx.fillText("도파민 디톡스", 48, 214);
+
+        // Inner Dark Box
+        const boxX = 48;
+        const boxY = 236;
+        const boxW = width - 96;
+        drawRoundedRect(ctx, boxX, boxY, boxW, boxHeight, 24);
+        ctx.fillStyle = "#141923";
+        ctx.fill();
+        ctx.strokeStyle = "rgba(255,255,255,0.06)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        // Draw Items
+        let cursorY = boxY + boxPadY;
+        const innerX = boxX + 28;
+        const innerW = boxW - 56;
+        const barH = 44;
+
+        sortedItems.forEach((item) => {
+          const cat = getCategoryById(item.categoryId);
+          if (!cat) return;
+
+          const days = calculateDays(item.startDate);
+          const widthPct = calcBarWidthPercent(days);
+          const pctText = calcProgressPercentText(days);
+          const displayLabel = item.isPrivate ? "비공개 항목" : cat.label;
+          const failCount = Number(item.failCount || 0);
+
+          // Title + Fail count
+          ctx.textAlign = "left";
+          ctx.fillStyle = "#FFFFFF";
+          ctx.font = `800 20px ${fontBase}`;
+          const titleText = failCount > 0 ? `${displayLabel} (재도전 ${failCount}회)` : displayLabel;
+          ctx.fillText(titleText, innerX, cursorY + 18);
+
+          // SINCE YY.MM.DD
+          ctx.textAlign = "right";
+          ctx.fillStyle = "#8B949E";
+          ctx.font = `700 15px ${fontBase}`;
+          ctx.fillText(`SINCE ${formatShortDate(item.startDate)}`, innerX + innerW, cursorY + 18);
+
+          // Bar Track
+          const barY = cursorY + 30;
+          drawRoundedRect(ctx, innerX, barY, innerW, barH, 14);
+          ctx.fillStyle = "#1E2636";
+          ctx.fill();
+
+          // Milestone ticks
+          [30, 100, 200].forEach((m) => {
+            const tx = innerX + (innerW * calcBarWidthPercent(m)) / 100;
+            ctx.fillStyle = "rgba(255,255,255,0.16)";
+            ctx.fillRect(tx, barY, 1, barH);
+          });
+
+          // Colored Fill Bar
+          const fillW = Math.max(92, (innerW * widthPct) / 100);
+          drawRoundedRect(ctx, innerX, barY, fillW, barH, 14);
+          ctx.fillStyle = cat.color;
+          ctx.fill();
+
+          // Days Label inside Bar
+          ctx.textAlign = "right";
+          ctx.fillStyle = "#0A0D12";
+          ctx.font = `800 22px ${fontBase}`;
+          ctx.fillText(`${days}일째`, innerX + fillW - 14, barY + 30);
+
+          // Progress Sub-label
+          ctx.textAlign = "right";
+          ctx.fillStyle = "#8B949E";
+          ctx.font = `600 13px ${fontBase}`;
+          ctx.fillText(`${days} / ${GOAL_DAYS}일 (${pctText}%)`, innerX + innerW, barY + barH + 18);
+
+          cursorY += itemHeight;
+        });
+
+        // Memo inside box
+        if (hasMemo) {
+          ctx.strokeStyle = "rgba(255,255,255,0.08)";
+          ctx.beginPath();
+          ctx.moveTo(innerX, cursorY + 4);
+          ctx.lineTo(innerX + innerW, cursorY + 4);
+          ctx.stroke();
+
+          ctx.textAlign = "left";
+          ctx.fillStyle = "#8B949E";
+          ctx.font = `500 16px ${fontBase}`;
+          ctx.fillText(p.memo.trim(), innerX, cursorY + 30);
+        }
+
+        // Bottom Date Stamp
+        ctx.textAlign = "right";
+        ctx.fillStyle = "#8B949E";
+        ctx.font = `600 16px ${fontBase}`;
+        ctx.fillText(`${getTodayShortDate()} 기준`, width - 48, height - 22);
+
+        const safeFile = (p.name || "detox").replace(/[\\/:*?"<>|]/g, "_");
+        const link = document.createElement("a");
+        link.download = `TOWARD_${safeFile}_${getTodayISO()}.png`;
+        link.href = canvas.toDataURL("image/png");
+        link.click();
+
+        showToast("근황 카드 이미지가 저장되었습니다.", "success");
+      } catch (err) {
+        console.error("PNG export error:", err);
+        showToast("이미지 저장에 실패했습니다. 외부 URL 사진은 기기 업로드로 변경해 주세요.", "error");
+      }
+    }
+
+    // =========================================================================
     // GLOBAL EVENT BINDINGS & APP BOOT
     // =========================================================================
     function bindGlobalEvents() {
